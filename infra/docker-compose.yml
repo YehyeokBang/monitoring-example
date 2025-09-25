@@ -1,0 +1,80 @@
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    volumes:
+      - ./prometheus/config:/etc/prometheus
+      - ./prometheus/data:/prometheus/data
+    ports:
+      - "9090:9090"
+    command:
+      - '--web.enable-lifecycle' # API를 통해 설정을 다시 로드할 수 있게 합니다.
+      - '--web.enable-remote-write-receiver' # 원격 시스템에서 데이터를 받을 수 있는 기능을 활성화합니다.
+      - '--config.file=/etc/prometheus/prometheus.yml' # 사용할 설정 파일의 경로를 명시적으로 지정합니다.
+    restart: always
+    networks:
+      - prominent
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      # 생성한 대시보드, 데이터 소스 설정 등 Grafana의 모든 데이터를 호스트에 저장하여 영속성을 보장합니다.
+      - ./grafana/data:/var/lib/grafana
+    restart: always
+    networks:
+      - prominent
+
+  tempo:
+    image: grafana/tempo:latest
+    container_name: tempo
+    command: [ "-config.file=/etc/tempo.yaml" ]
+    volumes:
+      - ./tempo/config:/etc
+      - ./tempo/data:/tmp/tempo
+    ports:
+      - "3200:3200"  # Tempo UI
+    depends_on:
+      - prometheus
+    networks:
+      - prominent
+    restart: always
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.135.0
+    container_name: otel-collector
+    # Collector를 시작할 때 사용할 설정 파일의 경로를 지정합니다. 이 파일에는 데이터를 어디서 받아(receiver),
+    # 어떻게 처리(processor)해서, 어디로 보낼지(exporter)에 대한 파이프라인이 정의됩니다.
+    command: [ "--config=/etc/otel-collector-config.yaml" ]
+    volumes:
+      - ./otel/config:/etc
+    ports:
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318"  # OTLP HTTP
+    networks:
+      - prominent
+    depends_on:
+      - tempo
+    restart: always
+
+  nginx:
+    # ./nginx 디렉토리의 Dockerfile을 사용하여 커스텀 Nginx 이미지를 빌드합니다.
+    # otel 관련 모듈이 포함된 이미지를 생성합니다.
+    build: ./nginx
+    container_name: nginx
+    ports:
+      - "80:80"
+    depends_on:
+      - otel-collector
+      - prometheus
+    networks:
+      - prominent
+    restart: always
+
+networks:
+  prominent:
+    # 기본 브리지 네트워크 드라이버를 사용합니다. 각 컨테이너는 서로의 서비스 이름(예: prometheus, grafana)을 호스트 이름처럼 사용하여 통신할 수 있습니다.
+    # 예를 들어, Grafana에서 Prometheus 데이터 소스를 추가할 때 URL을 http://prometheus:9090으로 설정할 수 있습니다.
+    driver: bridge

@@ -1,0 +1,69 @@
+# ==============================================================================
+# OpenTelemetry Collector: 역할 및 필요성
+# ==============================================================================
+# OpenTelemetry Collector(OTel Collector)는 다양한 소스로부터 원격 측정 데이터(Trace,
+# Metric, Log)를 수신하여 처리하고, 여러 백엔드 시스템으로 전달하는 '데이터 파이프라인'
+# 역할을 하는 중앙 에이전트입니다.
+#
+# 이 시스템에서의 주요 역할:
+#  - 애플리케이션으로부터 OTLP 표준 프로토콜을 통해 Trace 데이터를 수신합니다.
+#  - Nginx를 통과하는 요청에 대한 Trace 데이터를 분산 추적에 맞게 보강합니다.
+#  - 최종적으로 처리된 Trace 데이터를 Tempo(영구 저장소)로 전달합니다.
+#
+# ------------------------------------------------------------------------------
+# 설정 세부 분석
+# ------------------------------------------------------------------------------
+
+# --- receivers (데이터 수신부) ---
+# OTel Collector로 들어오는 데이터의 종류와 방식을 정의하는 '입구'입니다.
+receivers:
+  otlp:
+    protocols:
+      # gRPC 프로토콜을 사용하는 OTLP 요청을 4317 포트에서 수신합니다.
+      grpc:
+        endpoint: 0.0.0.0:4317
+      # HTTP 프로토콜을 사용하는 OTLP 요청을 4318 포트에서 수신합니다.
+      http:
+        endpoint: 0.0.0.0:4318
+
+# --- processors (데이터 가공부) ---
+# 수신된 데이터를 내보내기 전에 가공하거나 필터링하는 '처리 라인'입니다.
+processors:
+  # 데이터를 묶음(batch) 단위로 처리하여 전송 효율을 높입니다.
+  batch:
+
+  # Nginx 프록시에서 오는 Trace를 분산 추적에 맞게 보강합니다.
+  transform/nginx_service_enrichment:
+    trace_statements:
+      - context: span
+        statements:
+          # Nginx에서 발생한 Span의 종류를 'CLIENT'로 명시하여, Nginx가 다른 서비스를
+          # 호출한 '호출자'임을 명확히 합니다.
+          - 'set(kind, SPAN_KIND_CLIENT) where resource.attributes["service.name"] == "nginx-proxy"'
+          # Nginx가 호출한 대상 서비스가 'monitoring-ex-app'임을 명시하여,
+          # 분산 추적 시스템에서 Trace의 연결 관계를 정확히 파악하도록 돕습니다.
+          - 'set(attributes["peer.service"], "monitoring-ex-app") where resource.attributes["service.name"] == "nginx-proxy"'
+
+# --- exporters (데이터 송신부) ---
+# 가공이 완료된 데이터를 최종 목적지로 내보내는 '출구'입니다.
+exporters:
+  # 처리된 Trace 데이터를 'tempo' 서비스의 4317 포트로 OTLP 프로토콜을 통해 전송합니다.
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true # Docker 내부 통신이므로 암호화(TLS)를 사용하지 않습니다.
+
+  # 디버깅용 exporter로, 처리된 데이터를 콘솔에 상세히 출력하여 확인을 돕습니다.
+  debug:
+    verbosity: detailed
+
+# --- service (파이프라인 조립부) ---
+# 위에서 정의한 receivers, processors, exporters를 연결하여 실제 데이터 처리 흐름을 완성합니다.
+service:
+  pipelines:
+    # Trace 데이터를 처리하는 파이프라인을 정의합니다.
+    traces:
+      # 데이터 흐름: [otlp receiver] -> [batch, transform processor] -> [tempo, debug exporter]
+      receivers: [otlp]
+      processors: [batch, transform/nginx_service_enrichment]
+      exporters: [otlp/tempo, debug]
